@@ -1,6 +1,6 @@
 from flask import Flask
 from app.routes.events import events_bp
-
+from app.routes.dlq import dlq_bp
 
 def create_app():
 
@@ -8,6 +8,7 @@ def create_app():
 
     # Register event routes
     app.register_blueprint(events_bp)
+    app.register_blueprint(dlq_bp)
 
     @app.route("/health", methods=["GET"])
     def health():

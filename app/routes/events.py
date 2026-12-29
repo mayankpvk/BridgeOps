@@ -1,10 +1,9 @@
 from flask import Blueprint, request
+from app.database import get_db_connection
+import psycopg
+from psycopg.types.json import Jsonb
 
 events_bp = Blueprint("events", __name__)
-
-# Temporary in-memory event storage.
-# We will replace this with PostgreSQL on Day 2.
-events_store = {}
 
 
 @events_bp.route("/api/v1/events", methods=["POST"])
@@ -28,7 +27,7 @@ def create_event():
                 "error": f"Missing required field: {field}"
             }, 400
 
-    # Step 4: Validate field types and values
+    # Step 4: Validate field types
     for field in ["event_id", "event_type", "source"]:
         if not isinstance(data[field], str) or not data[field].strip():
             return {
@@ -40,37 +39,88 @@ def create_event():
             "error": "Payload must be a JSON object"
         }, 400
 
-    # Step 5: Check for duplicate events
-    event_id = data["event_id"]
+    # Step 5: Insert event into PostgreSQL
+    try:
+        with get_db_connection() as connection:
 
-    if event_id in events_store:
+            with connection.cursor() as cursor:
+
+                cursor.execute(
+                    """
+                    INSERT INTO events
+                    (event_id, event_type, source, payload)
+                    VALUES (%s, %s, %s, %s)
+                    RETURNING id, event_id, event_type, source, payload, status, created_at;
+                    """,
+                    (
+                        data["event_id"],
+                        data["event_type"],
+                        data["source"],
+                        Jsonb(data["payload"])
+                    )
+                )
+
+                event = cursor.fetchone()
+
+        return {
+            "message": "Event accepted successfully",
+            "event": {
+                "id": event[0],
+                "event_id": event[1],
+                "event_type": event[2],
+                "source": event[3],
+                "payload": event[4],
+                "status": event[5],
+                "created_at": event[6].isoformat()
+            }
+        }, 202
+
+    except psycopg.errors.UniqueViolation:
         return {
             "error": "Duplicate event detected",
-            "event_id": event_id
+            "event_id": data["event_id"]
         }, 409
-
-    # Step 6: Store the event
-    event = {
-        "event_id": event_id,
-        "event_type": data["event_type"],
-        "source": data["source"],
-        "payload": data["payload"],
-        "status": "PENDING"
-    }
-
-    events_store[event_id] = event
-
-    # Step 7: Return response
-    return {
-        "message": "Event accepted successfully",
-        "event": event
-    }, 202
 
 
 @events_bp.route("/api/v1/events", methods=["GET"])
 def get_events():
 
-    return {
-        "count": len(events_store),
-        "events": list(events_store.values())
-    }, 200
+    try:
+        with get_db_connection() as connection:
+
+            with connection.cursor() as cursor:
+
+                cursor.execute(
+                    """
+                    SELECT id, event_id, event_type, source,
+                           payload, status, created_at
+                    FROM events
+                    ORDER BY created_at DESC;
+                    """
+                )
+
+                rows = cursor.fetchall()
+
+        events = []
+
+        for row in rows:
+            events.append({
+                "id": row[0],
+                "event_id": row[1],
+                "event_type": row[2],
+                "source": row[3],
+                "payload": row[4],
+                "status": row[5],
+                "created_at": row[6].isoformat()
+            })
+
+        return {
+            "count": len(events),
+            "events": events
+        }, 200
+
+    except Exception as error:
+        return {
+            "error": "Failed to retrieve events",
+            "details": str(error)
+        }, 500
