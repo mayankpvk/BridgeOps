@@ -1,9 +1,18 @@
 import time
 import uuid
-from app.database import get_db_connection
 import threading
+import logging
+
+from app.database import get_db_connection
 
 BASE_DELAY = 2
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s"
+)
+
+logger = logging.getLogger("BridgeOps")
 
 def move_exhausted_events_to_dlq():
 
@@ -62,7 +71,10 @@ def move_exhausted_events_to_dlq():
             """)
 
             if cursor.rowcount > 0:
-                print(f"Moved {cursor.rowcount} exhausted event(s) to DLQ.")
+                logger.error(
+                    "Moved %s exhausted event(s) to DLQ.",
+                    cursor.rowcount
+                )
 
 def claim_event():
 
@@ -127,11 +139,14 @@ def heartbeat(database_id, processing_token, stop_event, lease_lost_event):
         renewed = renew_lease(database_id, processing_token)
 
         if not renewed:
-            print("Lease renewal failed. Worker no longer owns this event.")
+            logger.warning(
+                "Lease renewal failed. Worker no longer owns event ID: %s",
+                database_id
+            )
             lease_lost_event.set()
             return
 
-        print(f"Lease renewed for event ID: {database_id}")
+        logger.info("Lease renewed for event ID: %s", database_id)
 
 def schedule_retry(database_id, attempt_count, max_attempts, error, processing_token):
 
@@ -150,7 +165,7 @@ def schedule_retry(database_id, attempt_count, max_attempts, error, processing_t
             """, (database_id, processing_token))
 
             if cursor.fetchone() is None:
-                print("Worker no longer owns this event. Skipping update.")
+                logger.warning("Worker no longer owns event ID: %s. Skipping update.", database_id)
                 return
 
             if attempt_count >= max_attempts:
@@ -190,8 +205,10 @@ def schedule_retry(database_id, attempt_count, max_attempts, error, processing_t
                     ON CONFLICT (original_event_id) DO NOTHING;
                 """, (database_id,))
 
-                print("Maximum attempts reached.")
-                print("Event moved to Dead Letter Queue.")
+                logger.error(
+                    "Event %s exhausted maximum attempts and was moved to DLQ.",
+                    database_id
+                )
 
             else:
 
@@ -209,7 +226,11 @@ def schedule_retry(database_id, attempt_count, max_attempts, error, processing_t
                     WHERE id = %s;
                 """, (delay, str(error), database_id))
 
-                print(f"Retry scheduled in {delay} seconds.")
+                logger.warning(
+                    "Retry scheduled for event ID: %s in %s seconds.",
+                    database_id,
+                    delay
+                )
 
 def mark_completed(database_id, processing_token):
 
@@ -243,17 +264,25 @@ def process_event(event, lease_lost_event):
         processing_token
     ) = event
 
-    print(f"\nProcessing event: {event_id}")
-    print(f"Attempt: {attempt_count}/{max_attempts}")
+    logger.info("Processing event: %s", event_id)
+    logger.info(
+        "Attempt %s/%s for event: %s",
+        attempt_count,
+        max_attempts,
+        event_id
+    )
 
     if payload.get("simulate_long_processing"):
-        print("Simulating long-running event processing...")
+        logger.info("Simulating long-running event processing: %s", event_id)
         time.sleep(65)
     else:
         time.sleep(1)
 
     if lease_lost_event.is_set():
-        print("Processing stopped: worker lost ownership.")
+        logger.warning(
+            "Processing stopped because worker lost ownership of event: %s",
+            event_id
+        )
         return
 
     # Testing: simulate permanent failure
@@ -264,26 +293,32 @@ def process_event(event, lease_lost_event):
     if payload.get("simulate_failure") and attempt_count < 3:
         raise RuntimeError("Simulated temporary service failure")
 
-    print(f"Event type: {event_type}")
-    print(f"Source: {source}")
-    print(f"Payload: {payload}")
+    logger.info("Event type: %s", event_type)
+    logger.info("Source: %s", source)
+    logger.info("Payload: %s", payload)
 
     if lease_lost_event.is_set():
-        print("Worker lost ownership. Skipping completion.")
+        logger.warning(
+            "Worker lost ownership of event %s. Skipping completion.",
+            event_id
+        )
         return
 
     completed = mark_completed(database_id, processing_token)
 
     if completed:
-        print(f"Event {event_id} completed successfully!")
+        logger.info("Event %s completed successfully.", event_id)
     else:
-        print(f"Could not complete {event_id}: worker no longer owns it.")
+        logger.warning(
+            "Could not complete event %s: worker no longer owns it.",
+            event_id
+        )
 
 
 def run_worker():
 
-    print("BridgeOps Worker Started.")
-    print("Waiting for events...")
+    logger.info("BridgeOps Worker Started.")
+    logger.info("Waiting for events...")
 
     while True:
 
@@ -324,10 +359,16 @@ def run_worker():
 
             except Exception as error:
 
-                print(f"Processing failed: {error}")
+                logger.exception(
+                    "Processing failed for event ID: %s",
+                    database_id
+                )
 
                 if lease_lost_event.is_set():
-                    print("Worker lost ownership. Skipping retry.")
+                    logger.warning(
+                        "Worker lost ownership of event ID: %s. Skipping retry.",
+                        database_id
+                    )
                 else:
                     schedule_retry(
                         database_id,
@@ -351,4 +392,4 @@ if __name__ == "__main__":
         run_worker()
 
     except KeyboardInterrupt:
-        print("\nWorker stopped.")
+        logger.info("BridgeOps Worker stopped.")

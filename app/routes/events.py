@@ -2,6 +2,9 @@ from flask import Blueprint, request
 from app.database import get_db_connection
 import psycopg
 from psycopg.types.json import Jsonb
+import logging
+
+logger = logging.getLogger("BridgeOps")
 
 events_bp = Blueprint("events", __name__)
 
@@ -76,10 +79,25 @@ def create_event():
         }, 202
 
     except psycopg.errors.UniqueViolation:
+        logger.warning(
+            "Duplicate event rejected: %s",
+            data["event_id"]
+        )
+
         return {
             "error": "Duplicate event detected",
             "event_id": data["event_id"]
         }, 409
+
+    except psycopg.Error:
+        logger.exception(
+            "Database error while creating event: %s",
+            data["event_id"]
+        )
+
+        return {
+            "error": "Failed to save event. Please try again later."
+        }, 500
 
 
 @events_bp.route("/api/v1/events", methods=["GET"])
@@ -119,8 +137,16 @@ def get_events():
             "events": events
         }, 200
 
-    except Exception as error:
+    except psycopg.Error:
+        logger.exception("Database error while retrieving events")
+
         return {
-            "error": "Failed to retrieve events",
-            "details": str(error)
+            "error": "Failed to retrieve events. Please try again later."
+        }, 500
+
+    except Exception:
+        logger.exception("Unexpected error while retrieving events")
+
+        return {
+            "error": "An unexpected error occurred."
         }, 500
