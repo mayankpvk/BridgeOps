@@ -69,10 +69,7 @@ def get_dead_letter_events():
         }, 500
 
 
-@dlq_bp.route(
-    "/api/v1/dlq/<string:event_id>/replay",
-    methods=["POST"]
-)
+@dlq_bp.route("/api/v1/dlq/<string:event_id>/replay",methods=["POST"])
 def replay_dead_letter_event(event_id):
 
     try:
